@@ -5,3 +5,9 @@ venv/
 applications.json
 roster_messages.json
 team_data.json
+# Private local backups and unfinished atomic writes
+data_backup_*.json
+roster_messages_backup_*.json
+team_data_backup_*.json
+applications_backup_*.json
+.*.json.*.tmp
