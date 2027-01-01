@@ -7,6 +7,7 @@ import os
 from urllib.parse import quote
 import re
 import logging
+from json_storage import JsonStorageError, load_object, load_team_roster, write_object
 
 logging.basicConfig(
     level=logging.INFO,
@@ -55,77 +56,28 @@ APP_COLOR_REJECTED = discord.Color.from_str("#E91E3A")
 # ==================== DATA HANDLING ====================
 
 def load_data():
-    if not os.path.exists(DATA_FILE):
-        return {team: [] for team in TEAMS}
-
-    with open(DATA_FILE, "r", encoding="utf-8") as f:
-        content = f.read().strip()
-
-    if not content:
-        return {team: [] for team in TEAMS}
-
-    try:
-        data = json.loads(content)
-    except json.JSONDecodeError:
-        print("⚠️ team_data.json was corrupt/empty, resetting.")
-        return {team: [] for team in TEAMS}
-
-    # Migration safety: discard invalid entries, ensure required keys exist
-    for team in TEAMS:
-        entries = data.get(team, [])
-        cleaned = []
-        for e in entries:
-            if isinstance(e, dict) and "username" in e and "discord_id" in e:
-                e.setdefault("team", team)
-                e.setdefault("discord_name", "Unknown#0000")
-                cleaned.append(e)
-        data[team] = cleaned
-
-    return data
+    return load_team_roster(DATA_FILE, TEAMS)
 
 
 def save_data(data):
-    with open(DATA_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    write_object(DATA_FILE, data)
 
 
 def load_roster_messages():
-    if not os.path.exists(ROSTER_MSG_FILE):
-        return {}
-
-    with open(ROSTER_MSG_FILE, "r", encoding="utf-8") as f:
-        content = f.read().strip()
-
-    if not content:
-        return {}
-
-    try:
-        return json.loads(content)
-    except json.JSONDecodeError:
-        print("⚠️ roster_messages.json was corrupt/empty, resetting.")
-        return {}
+    # Keep support for the legacy mapping of team -> single message ID.
+    return load_object(ROSTER_MSG_FILE, {})
 
 
 def save_roster_messages(msg_map):
-    with open(ROSTER_MSG_FILE, "w", encoding="utf-8") as f:
-        json.dump(msg_map, f, indent=2)
+    write_object(ROSTER_MSG_FILE, msg_map)
+
 
 def load_applications():
-    if not os.path.exists(APPLICATIONS_FILE):
-        return {}
-    with open(APPLICATIONS_FILE, "r", encoding="utf-8") as f:
-        content = f.read().strip()
-    if not content:
-        return {}
-    try:
-        return json.loads(content)
-    except json.JSONDecodeError:
-        return {}
+    return load_object(APPLICATIONS_FILE, {})
+
 
 def save_applications(data):
-    with open(APPLICATIONS_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-
+    write_object(APPLICATIONS_FILE, data)
 
 
 # ==================== BOT SETUP ====================
@@ -807,7 +759,7 @@ async def on_message(message: discord.Message):
         f"on_message fired | author={message.author} (id={message.author.id}) | "
         f"bot={message.author.bot} | guild={message.guild} | "
         f"channel={message.channel} (id={message.channel.id}) | "
-        f"content={message.content!r} | embeds={len(message.embeds)}"
+        f"embeds={len(message.embeds)}"
     )
 
     if message.author.id == TICKET_BOT_ID:
@@ -904,21 +856,11 @@ async def handle_new_application(ticket_message: discord.Message):
         logging.warning(f"⚠️ Could not determine squad from channel name: {channel.name}")
         return
 
-    for i, e in enumerate(ticket_message.embeds):
-        logging.info(f"Embed[{i}] title={e.title!r} description={e.description!r}")
-        for f in e.fields:
-            logging.info(f"Embed[{i}] field: name={f.name!r} value={f.value!r} inline={f.inline}")
-
     parsed = parse_ticket_embeds(ticket_message.embeds)
-    logging.info(f"parse_ticket_embeds() returned: {parsed!r}")
     if parsed is None:
         logging.warning(f"⚠️ parse_ticket_embeds returned None for channel {channel.name}")
         return
     applicant_id, ign, meets_requirements, age_confirmed = parsed
-    logging.info(
-        f"Parsed application data | applicant_id={applicant_id} | ign={ign!r} | "
-        f"meets_requirements={meets_requirements!r} | age_confirmed={age_confirmed!r}"
-    )
 
     if applicant_id is None or ign is None:
         logging.warning(f"⚠️ Failed to parse ticket data in {channel.name} (applicant_id or ign missing)")
@@ -968,7 +910,7 @@ async def handle_new_application(ticket_message: discord.Message):
             "already_in_roster": user_in_roster is True
         }
         save_applications(apps)
-        logging.info(f"Saved application data for mgmt_message_id={mgmt_message.id} | {apps[str(mgmt_message.id)]}")
+        logging.info("Saved application data for mgmt_message_id=%s", mgmt_message.id)
 
     except Exception:
         logging.exception(f"❌ handle_new_application failed while sending/saving for channel {channel.name}")
@@ -1012,6 +954,18 @@ class AcceptConfirmModal(discord.ui.Modal, title="Confirm Acceptance"):
         record = apps.get(str(self.message_id))
         if not record or record["resolved"]:
             await interaction.followup.send("⚠️ Application no longer available.", ephemeral=True)
+            return
+
+        # Check the roster before assigning roles or marking the application
+        # resolved. Reload it when saving below to avoid using a stale snapshot.
+        try:
+            load_data()
+        except JsonStorageError:
+            logging.warning("Application acceptance blocked: roster state is invalid or unreadable.")
+            await interaction.followup.send(
+                "⚠️ Roster data is unreadable or invalid. No changes were made. Contact Management.",
+                ephemeral=True,
+            )
             return
 
         guild = interaction.guild
