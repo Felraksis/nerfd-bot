@@ -2,6 +2,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 import json
+import io
 import os
 from urllib.parse import quote
 import re
@@ -34,6 +35,7 @@ APPLICATIONS_FILE = "applications.json"
 APPLICATION_CATEGORY_ID = 1453607606089285653
 TICKET_BOT_ID = 718493970652594217
 OFFICER_ROLE_ID = 1395796314150666380
+MANAGEMENT_ROLE_ID = 1519865815564947689
 LOG_CHANNEL_ID = 1523740893755211786
 SQB_REGION_CHANNEL_ID = 1509920425952678051
 
@@ -1389,6 +1391,45 @@ async def remove_error(interaction: discord.Interaction, error: app_commands.App
         pass
     else:
         print(f"Unexpected error in /remove: {error}")
+
+# ==================== /rosterexport COMMAND ====================
+
+@bot.tree.command(name="rosterexport", description="Download the current team roster JSON (Management only)")
+@app_commands.guild_only()
+async def rosterexport(interaction: discord.Interaction):
+    if (
+        interaction.guild_id != GUILD_ID
+        or not isinstance(interaction.user, discord.Member)
+        or not any(role.id == MANAGEMENT_ROLE_ID for role in interaction.user.roles)
+    ):
+        await interaction.response.send_message(
+            "🚫 Only Management can export the roster.", ephemeral=True
+        )
+        return
+
+    # Take a byte-for-byte snapshot of the live file, without altering the roster.
+    try:
+        with open(DATA_FILE, "rb") as f:
+            payload = f.read()
+        data = json.loads(payload)
+        if not isinstance(data, dict) or any(
+            not isinstance(data.get(team), list) for team in TEAMS
+        ):
+            raise ValueError("Invalid roster structure")
+    except (OSError, ValueError):
+        logging.warning("Roster export failed: roster file missing, unreadable, or invalid.")
+        await interaction.response.send_message(
+            "⚠️ The roster file is missing, unreadable, or invalid. No file was exported.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.send_message(
+        "📋 Current team roster. This file contains member data; keep it private.",
+        file=discord.File(io.BytesIO(payload), filename="team_data.json"),
+        ephemeral=True,
+    )
+
 
 # ==================== BOT EVENTS ====================
 
